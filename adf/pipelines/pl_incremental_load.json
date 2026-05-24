@@ -1,0 +1,78 @@
+{
+  "name": "pl_incremental_load",
+  "properties": {
+    "description": "Watermark-based incremental load from any registered source to ADLS Gen2 Bronze layer.",
+    "parameters": {
+      "source_system":    { "type": "string" },
+      "source_schema":    { "type": "string" },
+      "source_table":     { "type": "string" },
+      "sink_container":   { "type": "string" },
+      "sink_path":        { "type": "string" },
+      "watermark_column": { "type": "string" },
+      "last_watermark":   { "type": "string" },
+      "table_id":         { "type": "int" }
+    },
+    "variables": {
+      "new_watermark": { "type": "String" },
+      "row_count":     { "type": "Integer" }
+    },
+    "activities": [
+      {
+        "name": "GetNewWatermark",
+        "type": "Lookup",
+        "typeProperties": {
+          "source": {
+            "type": "AzureSqlSource",
+            "sqlReaderQuery": {
+              "value": "@concat('SELECT MAX([', pipeline().parameters.watermark_column, ']) AS new_wm FROM [', pipeline().parameters.source_schema, '].[', pipeline().parameters.source_table, ']')",
+              "type": "Expression"
+            }
+          },
+          "dataset": { "referenceName": "ds_sqlserver_generic", "type": "DatasetReference" }
+        }
+      },
+      {
+        "name": "CopyIncrementalData",
+        "type": "Copy",
+        "dependsOn": [{ "activity": "GetNewWatermark", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "source": {
+            "type": "SqlServerSource",
+            "sqlReaderQuery": {
+              "value": "@concat('SELECT * FROM [', pipeline().parameters.source_schema, '].[', pipeline().parameters.source_table, '] WHERE [', pipeline().parameters.watermark_column, '] > ''', pipeline().parameters.last_watermark, ''' AND [', pipeline().parameters.watermark_column, '] <= ''', activity('GetNewWatermark').output.firstRow.new_wm, '''')",
+              "type": "Expression"
+            }
+          },
+          "sink": {
+            "type": "ParquetSink",
+            "storeSettings": {
+              "type": "AzureBlobFSWriteSettings",
+              "fileNamingConvention": {
+                "value": "@concat(pipeline().parameters.sink_path, '/', formatDateTime(utcnow(), 'yyyy/MM/dd'), '/', pipeline().parameters.source_table, '_', formatDateTime(utcnow(), 'HHmmss'), '.parquet')",
+                "type": "Expression"
+              }
+            }
+          },
+          "enableStaging": false,
+          "parallelCopies": 4
+        },
+        "inputs":  [{ "referenceName": "ds_sqlserver_generic", "type": "DatasetReference" }],
+        "outputs": [{ "referenceName": "ds_adls_bronze_parquet", "type": "DatasetReference" }]
+      },
+      {
+        "name": "UpdateWatermark",
+        "type": "SqlServerStoredProcedure",
+        "dependsOn": [{ "activity": "CopyIncrementalData", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "storedProcedureName": "dbo.usp_update_watermark",
+          "storedProcedureParameters": {
+            "table_id":      { "value": { "value": "@pipeline().parameters.table_id",                          "type": "Expression" }, "type": "Int32" },
+            "new_watermark": { "value": { "value": "@activity('GetNewWatermark').output.firstRow.new_wm",       "type": "Expression" }, "type": "DateTime" },
+            "rows_copied":   { "value": { "value": "@activity('CopyIncrementalData').output.rowsCopied",        "type": "Expression" }, "type": "Int32" }
+          }
+        },
+        "linkedServiceName": { "referenceName": "ls_azure_sql_control", "type": "LinkedServiceReference" }
+      }
+    ]
+  }
+}

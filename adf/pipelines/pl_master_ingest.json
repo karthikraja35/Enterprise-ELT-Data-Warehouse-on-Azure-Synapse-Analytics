@@ -1,0 +1,78 @@
+{
+  "name": "pl_master_ingest",
+  "properties": {
+    "description": "Metadata-driven master pipeline. Reads pipeline_control table and spawns child pipelines per source table.",
+    "activities": [
+      {
+        "name": "LookupControlTable",
+        "type": "Lookup",
+        "typeProperties": {
+          "source": {
+            "type": "AzureSqlSource",
+            "sqlReaderQuery": "SELECT * FROM dbo.pipeline_control WHERE is_active = 1",
+            "queryTimeout": "02:00:00"
+          },
+          "dataset": { "referenceName": "ds_control_table", "type": "DatasetReference" },
+          "firstRowOnly": false
+        }
+      },
+      {
+        "name": "ForEachSourceTable",
+        "type": "ForEach",
+        "dependsOn": [{ "activity": "LookupControlTable", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "isSequential": false,
+          "batchCount": 10,
+          "items": { "value": "@activity('LookupControlTable').output.value", "type": "Expression" },
+          "activities": [
+            {
+              "name": "IfIncrementalOrFull",
+              "type": "IfCondition",
+              "typeProperties": {
+                "expression": {
+                  "value": "@equals(item().load_type, 'incremental')",
+                  "type": "Expression"
+                },
+                "ifTrueActivities": [
+                  {
+                    "name": "RunIncrementalLoad",
+                    "type": "ExecutePipeline",
+                    "typeProperties": {
+                      "pipeline": { "referenceName": "pl_incremental_load", "type": "PipelineReference" },
+                      "parameters": {
+                        "source_system":    { "value": "@item().source_system",    "type": "Expression" },
+                        "source_schema":    { "value": "@item().source_schema",    "type": "Expression" },
+                        "source_table":     { "value": "@item().source_table",     "type": "Expression" },
+                        "sink_container":   { "value": "@item().sink_container",   "type": "Expression" },
+                        "sink_path":        { "value": "@item().sink_path",        "type": "Expression" },
+                        "watermark_column": { "value": "@item().watermark_column", "type": "Expression" },
+                        "last_watermark":   { "value": "@item().last_watermark",   "type": "Expression" },
+                        "table_id":         { "value": "@item().table_id",         "type": "Expression" }
+                      }
+                    }
+                  }
+                ],
+                "ifFalseActivities": [
+                  {
+                    "name": "RunFullLoad",
+                    "type": "ExecutePipeline",
+                    "typeProperties": {
+                      "pipeline": { "referenceName": "pl_full_load", "type": "PipelineReference" },
+                      "parameters": {
+                        "source_system":  { "value": "@item().source_system",  "type": "Expression" },
+                        "source_schema":  { "value": "@item().source_schema",  "type": "Expression" },
+                        "source_table":   { "value": "@item().source_table",   "type": "Expression" },
+                        "sink_container": { "value": "@item().sink_container", "type": "Expression" },
+                        "sink_path":      { "value": "@item().sink_path",      "type": "Expression" }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
